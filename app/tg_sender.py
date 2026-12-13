@@ -530,6 +530,23 @@ class TelegramSender:
             )
         )
 
+    async def send_animation(self, data: bytes, caption: str = "",
+                             filename: str = "animation.gif",
+                             message_thread_id: int | None = None,
+                             chat_id: str | int | None = None):
+        if self._too_large(data, f"animation {filename!r}"):
+            return None
+        caption = self._truncate_caption(caption)
+        return await self._retry(
+            lambda: self._bot.send_animation(
+                chat_id=chat_id if chat_id is not None else self._default_chat_id,
+                animation=InputFile(io.BytesIO(data), filename=filename),
+                caption=caption or None,
+                parse_mode=ParseMode.HTML,
+                message_thread_id=message_thread_id,
+            )
+        )
+
     async def send_voice(self, data: bytes, caption: str = "",
                          message_thread_id: int | None = None,
                          chat_id: str | int | None = None):

@@ -85,6 +85,51 @@ def _extract_photo_url(attach: dict) -> str | None:
     return attach.get("baseUrl") or attach.get("url")
 
 
+def _is_animated_photo(attach: dict) -> bool:
+    """MAX may describe an animation as PHOTO with a separate still preview."""
+    return attach.get("gif") is True or any(
+        isinstance(attach.get(key), str) and bool(attach[key])
+        for key in ("mp4Url", "mp4_url")
+    )
+
+
+async def _send_animated_photo(
+    attach: dict, client: PyMaxClient, sender: TelegramSender,
+    caption: str, thread_id: int | None, chat_id: str | int | None,
+):
+    # Prefer the playable source. baseUrl may be a JPEG poster rather than
+    # the original GIF. Check the downloaded content before uploading.
+    urls = dict.fromkeys(
+        url for key in ("mp4Url", "mp4_url", "baseUrl", "url")
+        if isinstance(url := attach.get(key), str) and url
+    )
+    for url in urls:
+        data = await client.download_file(url)
+        if not data:
+            continue
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            filename = "animation.gif"
+        elif data[4:8] == b"ftyp":
+            filename = "animation.mp4"
+        else:
+            continue
+
+        sent = await sender.send_animation(
+            data, caption=caption, filename=filename,
+            message_thread_id=thread_id, chat_id=chat_id,
+        )
+        if sent is not None:
+            return sent
+        # The sender has already attempted delivery. Do not send another
+        # media representation after an ambiguous failure.
+        break
+
+    return await sender.send(
+        f"{caption}\n<i>[анимация — не удалось загрузить]</i>",
+        message_thread_id=thread_id, chat_id=chat_id,
+    )
+
+
 def _extract_file_url(attach: dict) -> str | None:
     """Extract download URL for a FILE attachment (url field takes priority)."""
     url = attach.get("url")
@@ -123,7 +168,11 @@ async def _try_send_media_group(
     a download failed) — callers fall back to sending attachments one by
     one in that case.
     """
-    if len(attaches) < 2:
+    if len(attaches) < 2 or any(
+        attach.get("_type") == "PHOTO" and _is_animated_photo(attach)
+        for attach in attaches
+    ):
+        # Telegram albums cannot contain animations.
         return None
 
     types = {attach.get("_type") for attach in attaches}
@@ -233,6 +282,10 @@ async def _send_attach(
         )
 
     if atype == "PHOTO":
+        if _is_animated_photo(attach):
+            return await _send_animated_photo(
+                attach, client, sender, header_text, thread_id, chat_id,
+            )
         url = _extract_photo_url(attach)
         if not url:
             log.warning("PHOTO attach has no URL: %s", attach)
